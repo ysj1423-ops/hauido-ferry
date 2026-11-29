@@ -778,7 +778,7 @@ function evaluate(rows, pfn) {
         live: date === TODAY ? (rt.live?.[`${s.vessel}|${s.via || s.time}`] || null) : null,
         flags: [
           ...(pv.length > 1 && Math.max(...pv) - Math.min(...pv) >= 0.4 ? ["disagree"] : []),
-          ...((() => { const m = !k && kmaMidNow ? kmaFor(kmaMidNow, date, hour) : null; return m && m.waveMax >= 3 ? ["midRough"] : []; })()),
+          // (기상청 중기 파고 3m 이상 → 주의 규칙은 11/8~11/29 실제 결과와 맞지 않아 뺌: 3m 이상 2일 통제 0편, 3m 미만 16일 통제 27%)
         ],
         method: sk ? sk.chosen : "단순 평균", fogMethod: skf ? skf.chosen : "단순 평균",
         p: p == null ? null : rd(p, 3), pWind: rd(pWind, 3), pFog: rd(fogP, 3),
