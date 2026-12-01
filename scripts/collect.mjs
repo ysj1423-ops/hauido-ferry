@@ -345,7 +345,7 @@ function omFeat(hourly, date, time) {
   const avg = a => a.length ? a.reduce((p, c) => p + c, 0) / a.length : null;
   const doy = (Date.parse(date + "T00:00:00Z") - Date.parse(date.slice(0, 4) + "-01-01T00:00:00Z")) / 864e5;
   return { sst: avg(ss), wind, gust, wave, vis, dewDep, rh, airSea, airSeaPos: airSea == null ? null : Math.max(0, airSea), seaFogIdx: (airSea == null || dewDep == null) ? null : Math.max(0, airSea) * (dewDep < 2 ? 1 : 0.3), cloudLow: avg(cl), windMean: avg(wl),
-    season: Math.cos(2 * Math.PI * (doy - 191) / 365), morning: h0 < 9 ? 1 : 0 };
+    season: Math.cos(2 * Math.PI * (doy - 191) / 365), morning: h0 < 9 ? 1 : 0, midday: h0 >= 10 && h0 <= 13 ? 1 : 0 };
 }
 
 // ---------- 3-2. 기상 모델별 실력 평가 (선행일별) ----------
@@ -399,7 +399,7 @@ function prevFogFeat(pm, pb, r, lead) {
   }
   if (!wl.length) return null;
   return { vis, visLog: visLog(vis), rh, windMean: wl.reduce((a, b) => a + b, 0) / wl.length,
-    airSeaPos: temp == null || r.sst == null ? null : Math.max(0, temp - r.sst), morning: h0 < 9 ? 1 : 0 };
+    airSeaPos: temp == null || r.sst == null ? null : Math.max(0, temp - r.sst), morning: h0 < 9 ? 1 : 0, midday: h0 >= 10 && h0 <= 13 ? 1 : 0 };
 }
 // 선행일별로 모델 점수와 조합 방식 고르기(공통)
 function scoreLeads(rows, start, prev, probOf) {
@@ -449,7 +449,7 @@ const visLog = v => v == null ? null : Math.log10(Math.max(v, 50) / 1000);
 const FEATS = {
   full: ["wind", "gust", "wave", "visLog", "kmaWind", "kmaWave", "windEx", "gustEx", "kmaRough"],
   om: ["wind", "gust", "wave", "visLog", "windEx", "gustEx"],
-  fog: ["visLog", "rh", "windMean", "airSeaPos", "morning"],
+  fog: ["visLog", "rh", "windMean", "airSeaPos", "morning", "midday"], // midday: 안개 통제가 10~13시에 몰림(2년 124편 중 85편)
 };
 // 문턱 효과: 일정 세기를 넘는 만큼만 커지는 값, 기상청 예보가 주의보 수준인지
 const addEx = r => Object.assign(r, { windEx: r.wind == null ? null : Math.max(0, r.wind - 9), gustEx: r.gust == null ? null : Math.max(0, r.gust - 13),
@@ -469,7 +469,7 @@ function fogRule(r) { // 안개 학습 자료가 부족할 때만
   if (r.dewDep != null && r.dewDep < 1 && (r.windMean ?? 9) < 5) return 0.15;
   return 0.02;
 }
-const FEAT_KO = { airSeaPos: "바다안개 조건(기온>수온)", windEx: "강풍 초과분", gustEx: "돌풍 초과분", kmaRough: "기상청 주의보 수준", dewDep: "이슬점 차", rh: "습도", airSea: "기온-수온 차", cloudLow: "낮은 구름", windMean: "평균 풍속", season: "계절(여름)", morning: "아침 시간", wind: "모델 풍속", gust: "모델 돌풍", wave: "모델 파고", visLog: "시정", kmaWind: "기상청 풍속", kmaWave: "기상청 파고" };
+const FEAT_KO = { midday: "한낮 시간대(10~13시)", airSeaPos: "바다안개 조건(기온>수온)", windEx: "강풍 초과분", gustEx: "돌풍 초과분", kmaRough: "기상청 주의보 수준", dewDep: "이슬점 차", rh: "습도", airSea: "기온-수온 차", cloudLow: "낮은 구름", windMean: "평균 풍속", season: "계절(여름)", morning: "아침 시간", wind: "모델 풍속", gust: "모델 돌풍", wave: "모델 파고", visLog: "시정", kmaWind: "기상청 풍속", kmaWave: "기상청 파고" };
 function featVec(r, names, stats, vessels) {
   const x = names.map((n, i) => r[n] == null ? 0 : (r[n] - stats.mean[i]) / stats.sd[i]);
   for (const v of vessels) x.push(r.vesselId === v ? 1 : 0);
