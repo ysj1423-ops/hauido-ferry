@@ -828,7 +828,15 @@ function evaluate(rows, pfn) {
     const offMain = new Set(Object.values(CFG.standby || {}).filter(m => sailings.some(x => x.vessel === m && x.official && ["nonoperating", "cancelled"].includes(x.official.outcome))));
     const shown = sailings.filter(x => { const main = CFG.standby?.[x.vessel]; if (!main) return true;
       return offMain.has(main) || (x.official && !["nonoperating"].includes(x.official.outcome)); });
-    out.push({ date, scheduleBasis: sch.basis, sailings: shown });
+    // 짙은 안개 예보(참고 정보): 배가 다니는 05~21시 중 기상 모델(종합) 시정이 1 km 미만인 시간대
+    let fogForecast = null;
+    const bm = omNow?.best_match;
+    if (bm) {
+      const hrs = [];
+      for (let h = 5; h <= 21; h++) { const x = bm[`${date}T${String(h).padStart(2, "0")}:00`]; if (x?.vis != null && x.vis < 1000) hrs.push({ h, vis: x.vis }); }
+      if (hrs.length) fogForecast = { minKm: rd(Math.min(...hrs.map(x => x.vis)) / 1000, 1), from: hrs[0].h, to: hrs.at(-1).h, hours: hrs.length };
+    }
+    out.push({ date, scheduleBasis: sch.basis, sailings: shown, fogForecast });
   }
 
   // 6) 공식 발표 변화 감지 + 알림

@@ -59,6 +59,7 @@ h1 small{font-size:.72rem;font-weight:500;color:var(--muted);margin-left:6px;let
 .first b{font-family:var(--m);font-weight:600}
 .first small{color:var(--muted)}
 .fogtag{color:var(--sea)}
+.fogline{font-size:.86rem;color:var(--sea)}
 .pos{color:var(--sea);font-family:var(--f);font-weight:500}
 .pos.done{color:var(--muted)}
 .sea{display:grid;gap:2px;font-size:.86rem;border-top:1px dashed var(--sea-2);padding-top:8px}
@@ -298,6 +299,7 @@ function summary(d){
   return `<div class="sum"><div class="h"><b>${l.md} (${l.w})</b><span>${basis}</span></div>
     <div class="stats">${items.join("")}</div>
     ${fb?`<div class="firsts">${fb}</div>`:""}
+    ${d.fogForecast?`<div class="fogline">짙은 안개 예보 (시정 ${d.fogForecast.minKm} km, ${String(d.fogForecast.from).padStart(2,"0")}~${String(d.fogForecast.to+1).padStart(2,"0")}시) · 기상 모델</div>`:""}
     ${atSea(d)}
     <div class="stats"><span class="wx">모델 최대 풍속 <b>${mx("wind")??"–"}</b> m/s</span>${kmaWave!=null?`<span class="wx">기상청 파고 최대 <b>${kmaWave}</b> m <small>(${esc(k.area)} ${esc(k.kind)})</small></span>`:""}${k?`<span class="wx">${esc(k.sky)}</span>`:""}<span class="wx">항로 지점 모델 파고 <b>${mx("wave")??"–"}</b> m</span></div></div>`;
 }
