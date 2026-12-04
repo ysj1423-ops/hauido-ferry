@@ -98,6 +98,8 @@ async function komsaTomorrow() {
     const k = c[0] + c[3]; if (seen.has(k)) continue; seen.add(k);
     rows.push({ date, time: fmtTime(c[0]), port: c[1], route: c[2], vessel: c[3], vesselId: vid(c[3]), status: c[4], reason: c[5] || "", outcome: classify(c[4]) });
   }
+  // 12시 발표 직후에는 표만 먼저 올라오고 운항 구분이 비어 있는 때가 있다 → 다 채워지기 전엔 '발표 전'으로 본다
+  if (rows.length && rows.some(r => !r.status)) return { date: null, updated: up, rows: [], partial: true };
   return { date, updated: up, rows };
 }
 
