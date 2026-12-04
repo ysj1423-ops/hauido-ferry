@@ -13,7 +13,11 @@ while (Date.now() < deadline) {
     const m = /적용일\s*(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/.exec(h.replace(/<[^>]+>/g, " "));
     const d = m ? `${m[1]}${m[2].padStart(2, "0")}${m[3].padStart(2, "0")}` : null;
     console.log(kst().toISOString().slice(11, 19), "적용일", d);
-    if (d === tomorrow) { console.log("내일 운항예보 확인"); process.exit(0); }
+    // 표의 운항 구분(운항/결항/검토/비운항)이 모두 채워졌을 때만 '발표됨'으로 본다
+    const rows = [...h.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(x => x[1]).filter(r => /목포-상태(서리|동리)/.test(r));
+    const filled = rows.length > 0 && rows.every(r => /status\d[^>]*>\s*[^<\s]/.test(r));
+    if (d === tomorrow && filled) { console.log("내일 운항예보 확인(운항 구분 채워짐)"); process.exit(0); }
+    if (d === tomorrow) console.log("표는 올라왔지만 운항 구분이 아직 비어 있음");
   } catch (e) { console.log("확인 실패", e.message); }
   await sleep(30000);
 }
