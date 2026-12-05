@@ -500,6 +500,24 @@ function fitLogit(rows, names, lamOverride) {
   return { names, vessels, stats, w };
 }
 const sig = z => 1 / (1 + Math.exp(-z));
+const logitP = p => { const q = Math.min(0.999, Math.max(0.001, p)); return Math.log(q / (1 - q)); };
+// 공식 예보 상태(운항·검토)별 기본값 + 날씨 위험 기울기. 뉴턴법 + 약한 L2
+function fitOff(rows, lam = 1) {
+  const X = rows.map(r => [r.st === "operated" ? 1 : 0, r.st === "pending" ? 1 : 0, r.lp]);
+  let w = [0, 0, 1];
+  for (let it = 0; it < 30; it++) {
+    const H = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], g = [0, 0, 0];
+    rows.forEach((r, i) => { const x = X[i], p = sig(dot(w, x)), q = Math.max(p * (1 - p), 1e-6);
+      for (let a = 0; a < 3; a++) { g[a] += (r.y - p) * x[a]; for (let b = 0; b < 3; b++) H[a][b] += q * x[a] * x[b]; } });
+    for (let a = 0; a < 3; a++) { H[a][a] += lam; g[a] -= lam * (w[a] - (a === 2 ? 1 : 0)); }
+    const step = solve(H, g); let mx = 0;
+    for (let a = 0; a < 3; a++) { w[a] += step[a]; mx = Math.max(mx, Math.abs(step[a])); }
+    if (mx < 1e-7) break;
+  }
+  return w;
+}
+const offProb = (w, st, p) => sig((st === "operated" ? w[0] : w[1]) + w[2] * logitP(p));
+const offPick = (b, w, st, p) => b.method === "weather" ? p : b.method === "official" ? b.rate : offProb(w, st, p);
 function solve(A, b) { // 가우스 소거
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
   for (let c = 0; c < n; c++) {
@@ -908,6 +926,51 @@ function evaluate(rows, pfn) {
   }
   fCheck.misses = fCheck.misses.slice(-15);
 
+  // 공식 예보 + 날씨 위험 → 결항 가능성
+  // 지난 KOMSA 전날 마지막 예보('운항'·'검토')와 그때 이 사이트의 날씨 위험(p)으로 실제 통제 여부를 학습한다.
+  // 결항 가능성 = sigmoid(상태별 기본값 + 기울기 × logit(p)). '결항·통제' 예보는 지금까지 모두 실제 통제라 제외.
+  const offRows = [];
+  for (const [d, a] of Object.entries(fArc)) {
+    if (d >= TODAY || !a.last) continue;
+    for (const [k, f] of Object.entries(a.last.rows)) {
+      const [time, vessel, port] = k.split("|"), act = actRows.find(r => r.date === d && r.time === time && r.vessel === vessel && r.port === port);
+      const st = classify(f.status);
+      if (!act || f.p == null || !["operated", "cancelled"].includes(act.outcome) || !["operated", "pending"].includes(st)) continue;
+      offRows.push({ date: d, st, lp: logitP(f.p), p: f.p, y: act.outcome === "cancelled" ? 1 : 0 });
+    }
+  }
+  let offModel = null;
+  const nPend = offRows.filter(r => r.st === "pending").length;
+  if (offRows.length >= 100 && nPend >= 8) {
+    const w = fitOff(offRows);
+    // 하루씩 빼고 맞혀 보기(검증). 공식 상태별로 '공식만(지난 비율) / 날씨만 / 공식+날씨' 중 오차가 가장 작은 방법을 쓴다
+    const ds = [...new Set(offRows.map(r => r.date))].sort(), M = ["official", "weather", "combined"];
+    const err = { operated: { official: 0, weather: 0, combined: 0, n: 0 }, pending: { official: 0, weather: 0, combined: 0, n: 0 } };
+    const rateOf = (tr, st) => { const x = tr.filter(r => r.st === st); return (x.reduce((s, r) => s + r.y, 0) + 1) / (x.length + 2); };
+    for (const d of ds) {
+      const tr = offRows.filter(r => r.date !== d), wd = fitOff(tr), R = { operated: rateOf(tr, "operated"), pending: rateOf(tr, "pending") };
+      for (const r of offRows.filter(r => r.date === d)) { const e = err[r.st]; e.n++;
+        e.official += (R[r.st] - r.y) ** 2; e.weather += (r.p - r.y) ** 2; e.combined += (offProb(wd, r.st, r.p) - r.y) ** 2; }
+    }
+    const cnt = st => { const x = offRows.filter(r => r.st === st); return { n: x.length, cancelled: x.filter(r => r.y).length, days: new Set(x.map(r => r.date)).size }; };
+    const by = {};
+    for (const st of ["operated", "pending"]) { const e = err[st];
+      const brier = Object.fromEntries(M.map(m => [m, rd(e[m] / e.n, 4)]));
+      by[st] = { ...cnt(st), brier, method: M.reduce((a, b) => brier[b] < brier[a] ? b : a), rate: rd(rateOf(offRows, st), 3) }; }
+    offModel = { rows: offRows.length, days: ds.length, from: ds[0], to: ds.at(-1), w: w.map(x => rd(x, 3)), by,
+      table: [0.02, 0.1, 0.2, 0.35, 0.5, 0.8].map(p => ({ p, operated: rd(offPick(by.operated, w, "operated", p), 3), pending: rd(offPick(by.pending, w, "pending", p), 3) })) };
+  }
+  if (offModel) {
+    for (const d of out) for (const x of d.sailings) {
+      const O = x.official; if (!O || x.p == null) continue;
+      if (/운항중|완료/.test(O.progress || "") || (O.kind === "today" && x.live && x.live.state && x.live.state !== "before")) continue;
+      if (["cancelled", "nonoperating"].includes(O.outcome) || (x.linked && x.linked.outcome !== "pending")) continue;
+      if (O.kind === "today" && O.forecast && O.forecast.outcome !== "pending") continue;
+      const st = O.outcome === "pending" || O.forecast?.outcome === "pending" || x.linked?.outcome === "pending" ? "pending" : O.outcome === "operated" ? "operated" : null;
+      if (st) { x.pOff = rd(offPick(offModel.by[st], offModel.w, st, x.p), 3); x.pOffMethod = offModel.by[st].method; }
+    }
+  }
+
   // 7) 저장 — 주요 자료(KOMSA 당일·다음 날, 기상청, 모델 예보)가 한꺼번에 실패하면 일시적인 접속 장애로 보고 이전 자료를 그대로 둔다
   const core = ["komsaToday", "komsaTomorrow", "kma", "om"];
   if (prev && core.every(k => sources.find(x => x.key === k && !x.ok))) {
@@ -923,7 +986,7 @@ function evaluate(rows, pfn) {
     liveCache: { at: (live.today && sources.find(x => x.key === "komsaToday")?.ok) ? new Date().toISOString() : (prev?.liveCache?.at || null), today: live.today, tomorrow: live.tomorrow },
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
-    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, resume,
+    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, resume,
     openMeteoRequests: om.stats,
     model: {
       mode: enough ? "학습 모델" : "기본 규칙(학습 자료 부족)",
