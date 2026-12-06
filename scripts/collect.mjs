@@ -764,6 +764,24 @@ function evaluate(rows, pfn) {
     const rate = {}; for (const [k, [n, c]] of Object.entries(cell)) { const g = band[k.split("|")[0]]; rate[k] = { n, cancelled: c, rate: rd((c + 10 * g[1] / g[0]) / (n + 10), 3) }; }
     return rate;
   })();
+  // 지연 연쇄: 안개 등으로 늦게 떠난 배(정규 시각이 아닌 출항)가 다음 정규편까지 2시간이 안 되면 다음 편이 통제됐는지
+  const dayNo = d => Date.parse(d + "T00:00:00Z") / 864e5;
+  const slotDays = {}; for (const r of actRows) (slotDays[`${r.vessel}|${r.port}|${r.time}`] ||= []).push(dayNo(r.date));
+  const isRegular = (r, date) => (slotDays[`${r.vessel}|${r.port}|${r.time}`] || []).filter(x => Math.abs(x - dayNo(date)) <= 60 && x !== dayNo(date)).length >= 8;
+  const DELAY_GAP = 120;
+  const MAIN_V = new Set(CFG.vessels.map(v => v.name)); // 이 항로 배만(관광선 증선 등 제외)
+  const delayChain = (() => {
+    const byDate = {}; for (const r of actRows) if (r.date < TODAY) (byDate[r.date] ||= []).push(r);
+    const st = { tight: { n: 0, cancelled: 0 }, loose: { n: 0, cancelled: 0 } };
+    for (const [d, rs] of Object.entries(byDate)) for (const r of rs) {
+      if (r.outcome !== "operated" || /증회|증선/.test(r.status || "") || !MAIN_V.has(r.vessel) || isRegular(r, d)) continue;
+      const z = rs.filter(q => q.vessel === r.vessel && mins(q.time) > mins(r.time) && isRegular(q, d) && ["operated", "cancelled"].includes(q.outcome)).sort((a, b) => a.time.localeCompare(b.time))[0];
+      if (!z) continue;
+      const c = st[mins(z.time) - mins(r.time) < DELAY_GAP ? "tight" : "loose"]; c.n++; if (z.outcome === "cancelled") c.cancelled++;
+    }
+    for (const c of Object.values(st)) c.rate = rd((c.cancelled + 1) / (c.n + 2), 3);
+    return st;
+  })();
   const MODEL_NAMES = MODEL_KO;
   const out = [];
   for (const date of days) {
@@ -837,6 +855,31 @@ function evaluate(rows, pfn) {
     //    (같은 날 2~3시간 차이라 날씨가 거의 같아서, 서로 독립으로 곱하면 위험을 부풀린다)
     //  - 공식: 한쪽이 통제·비운이면 아직 출항 안 한 다른 쪽도 '결항 예상'으로 표시한다
     const departed = x => /운항중|완료/.test(x.official?.progress || "") || (x.official?.kind === "today" && rt.live?.[`${x.vessel}|${x.via || x.time}`]?.state && rt.live[`${x.vessel}|${x.via || x.time}`].state !== "before");
+    // 지연 연쇄(오늘만): ① 12시 배 위치 기록에서 정규 시각보다 30분 넘게 지났는데 아직 출항 기록이 없는 배, ② KOMSA 당일 목록의 정규 시각이 아닌 출항
+    if (date === TODAY && delayChain.tight.n >= 10) {
+      const id = tripIds(sailings), late = [];
+      const at = rt.liveDate === TODAY && rt.liveAt ? (() => { const k = new Date(Date.parse(rt.liveAt) + 9 * 3600e3); return k.getUTCHours() * 60 + k.getUTCMinutes(); })() : null;
+      for (const x of sailings) {
+        if (x.official && ["cancelled", "nonoperating"].includes(x.official.outcome)) continue;
+        if (at != null && x.port === "목포" && !x.via && mins(x.time) <= at - 30 && Object.keys(rt.today || {}).some(k => k.startsWith(x.vessel + "|"))
+          && !rt.today?.[`${x.vessel}|${x.time}|${x.port}`] && (!rt.live?.[`${x.vessel}|${x.time}`] || rt.live[`${x.vessel}|${x.time}`].state === "before")) {
+          const lag = at - mins(x.time); // 최소 지연(실제는 더 늦을 수 있음)
+          for (const y of sailings.filter(y => id.get(y) === id.get(x))) late.push({ v: x.vessel, trip: id.get(x), est: mins(y.time) + lag, from: x, lag, how: `12시 배 위치 기록에 ${x.time} 목포 출항이 아직 없음(${lag}분 이상 늦음)` });
+        } else if (x.official?.kind === "today" && x.official.outcome === "operated" && !/증회|증선/.test(x.official.status || "") && !x.via && !isRegular(x, date) && (slotDays[`${x.vessel}|${x.port}|${x.time}`] || []).length < 3)
+          late.push({ v: x.vessel, trip: id.get(x), est: mins(x.time), from: x, lag: null, how: `KOMSA 당일 목록에 정규 시각이 아닌 ${x.time} ${x.port} 출항` });
+      }
+      for (const v of [...new Set(late.map(l => l.v))]) {
+        const L = late.filter(l => l.v === v), E = L.reduce((a, b) => b.est > a.est ? b : a), trips = new Set(L.map(l => l.trip));
+        const z = sailings.filter(y => y.vessel === v && !trips.has(id.get(y)) && mins(y.time) > E.est && !(y.official && ["cancelled", "nonoperating"].includes(y.official.outcome))).sort((a, b) => a.time.localeCompare(b.time))[0];
+        if (!z) continue;
+        const gap = mins(z.time) - E.est; if (gap >= DELAY_GAP) continue;
+        for (const y of sailings.filter(y => id.get(y) === id.get(z))) {
+          if (departed(y) || (y.official && ["cancelled", "nonoperating"].includes(y.official.outcome)) || (y.p ?? 0) >= delayChain.tight.rate) continue;
+          y.delayChain = { from: `${E.from.time} ${E.from.port}`, how: E.how, gap, n: delayChain.tight.n, cancelled: delayChain.tight.cancelled, rate: delayChain.tight.rate, before: y.p };
+          y.p = delayChain.tight.rate;
+        }
+      }
+    }
     if (date === TODAY) {
       const fogStops = sailings.filter(x => x.official?.outcome === "cancelled" && isFog({ reason: x.official.reason }));
       if (fogStops.length) {
@@ -1022,7 +1065,7 @@ function evaluate(rows, pfn) {
     liveCache: { at: (live.today && sources.find(x => x.key === "komsaToday")?.ok) ? new Date().toISOString() : (prev?.liveCache?.at || null), today: live.today, tomorrow: live.tomorrow },
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
-    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, sameDayFog, resume,
+    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, sameDayFog, delayChain, resume,
     openMeteoRequests: om.stats,
     model: {
       mode: enough ? "학습 모델" : "기본 규칙(학습 자료 부족)",
