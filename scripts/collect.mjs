@@ -744,6 +744,26 @@ function evaluate(rows, pfn) {
     }
     return { basis: "기본 시간표", list: CFG.fallbackSchedule.sailings.map(s => ({ ...s, date, vesselId: vid(s.vessel), official: null })) };
   }
+  // 같은 날 안개 이어짐: 그날 앞서 '시계제한' 통제가 있으면 뒤 배도 안개로 통제되는 비율(다른 왕복편만, 간격·같은 배 여부별)
+  const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+  const tripIds = rs => { const cur = {}, id = new Map(); for (const r of [...rs].sort((a, b) => a.time.localeCompare(b.time))) { if (r.port === "목포" || cur[r.vessel] == null) cur[r.vessel] = r.time; id.set(r, r.vessel + "|" + cur[r.vessel]); } return id; };
+  const gapBand = g => g <= 120 ? "~2시간" : g <= 240 ? "2~4시간" : "4시간~";
+  const sameDayFog = (() => {
+    const byDate = {}; for (const r of actRows) if (r.date < TODAY && ["operated", "cancelled"].includes(r.outcome)) (byDate[r.date] ||= []).push(r);
+    const cell = {}, band = {}, isF = r => r.outcome === "cancelled" && isFog(r);
+    for (const rs of Object.values(byDate)) {
+      if (!rs.some(isF)) continue;
+      const id = tripIds(rs);
+      for (const r of rs) {
+        if (r.outcome === "cancelled" && !isFog(r)) continue;
+        const pr = rs.filter(q => isF(q) && mins(q.time) < mins(r.time) && id.get(q) !== id.get(r)); if (!pr.length) continue;
+        const b = gapBand(mins(r.time) - Math.max(...pr.map(q => mins(q.time)))), sv = pr.some(q => q.vessel === r.vessel) ? "same" : "other";
+        const c = cell[b + "|" + sv] ||= [0, 0], g = band[b] ||= [0, 0]; c[0]++; g[0]++; if (isF(r)) { c[1]++; g[1]++; }
+      }
+    }
+    const rate = {}; for (const [k, [n, c]] of Object.entries(cell)) { const g = band[k.split("|")[0]]; rate[k] = { n, cancelled: c, rate: rd((c + 10 * g[1] / g[0]) / (n + 10), 3) }; }
+    return rate;
+  })();
   const MODEL_NAMES = MODEL_KO;
   const out = [];
   for (const date of days) {
@@ -817,6 +837,22 @@ function evaluate(rows, pfn) {
     //    (같은 날 2~3시간 차이라 날씨가 거의 같아서, 서로 독립으로 곱하면 위험을 부풀린다)
     //  - 공식: 한쪽이 통제·비운이면 아직 출항 안 한 다른 쪽도 '결항 예상'으로 표시한다
     const departed = x => /운항중|완료/.test(x.official?.progress || "") || (x.official?.kind === "today" && rt.live?.[`${x.vessel}|${x.via || x.time}`]?.state && rt.live[`${x.vessel}|${x.via || x.time}`].state !== "before");
+    if (date === TODAY) {
+      const fogStops = sailings.filter(x => x.official?.outcome === "cancelled" && isFog({ reason: x.official.reason }));
+      if (fogStops.length) {
+        const id = tripIds(sailings);
+        for (const x of sailings) {
+          if (departed(x) || (x.official && ["cancelled", "nonoperating"].includes(x.official.outcome))) continue;
+          const pr = fogStops.filter(q => mins(q.time) < mins(x.time) && id.get(q) !== id.get(x)); if (!pr.length) continue;
+          const last = pr.reduce((a, b) => mins(a.time) > mins(b.time) ? a : b), gap = mins(x.time) - mins(last.time);
+          const key = gapBand(gap) + "|" + (pr.some(q => q.vessel === x.vessel) ? "same" : "other"), st = sameDayFog[key];
+          if (!st || st.rate <= (x.pFog ?? 0)) continue;
+          x.sameDayFog = { time: last.time, vessel: last.vessel, gap, band: key, rate: st.rate, n: st.n, cancelled: st.cancelled, before: x.pFog };
+          x.pFog = st.rate;
+          x.p = rd(x.pWind != null ? 1 - (1 - x.pWind) * (1 - st.rate) : Math.max(x.p ?? 0, st.rate), 3);
+        }
+      }
+    }
     const groups = [];
     for (const v of [...new Set(sailings.map(x => x.vessel))]) {
       let cur = null;
@@ -986,7 +1022,7 @@ function evaluate(rows, pfn) {
     liveCache: { at: (live.today && sources.find(x => x.key === "komsaToday")?.ok) ? new Date().toISOString() : (prev?.liveCache?.at || null), today: live.today, tomorrow: live.tomorrow },
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
-    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, resume,
+    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, sameDayFog, resume,
     openMeteoRequests: om.stats,
     model: {
       mode: enough ? "학습 모델" : "기본 규칙(학습 자료 부족)",
