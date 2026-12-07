@@ -1,0 +1,16 @@
+{
+  "name": "하의도 배편",
+  "short_name": "하의도 배편",
+  "description": "목포 ↔ 하의도 배편별 운항 예상과 공식 발표",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f2f5f7",
+  "theme_color": "#1d5d8a",
+  "lang": "ko",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
