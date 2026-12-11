@@ -345,8 +345,11 @@ function omFeat(hourly, date, time) {
     if (x.sst != null) ss.push(x.sst);
   }
   const avg = a => a.length ? a.reduce((p, c) => p + c, 0) / a.length : null;
+  // 그날 05~21시 가장 센 바람(KOMSA는 하루 바다 상태를 보고 정하는 경우가 많음), 출항 뒤 3시간 동안 바람이 세지는지
+  let dayWind = null; for (let h = 5; h <= 21; h++) { const x = at(h); if (x?.wind != null) dayWind = Math.max(dayWind ?? 0, x.wind); }
+  const w0 = at(h0)?.wind, w3 = at(h0 + 3)?.wind, trend = w0 != null && w3 != null ? w3 - w0 : null;
   const doy = (Date.parse(date + "T00:00:00Z") - Date.parse(date.slice(0, 4) + "-01-01T00:00:00Z")) / 864e5;
-  return { sst: avg(ss), wind, gust, wave, vis, dewDep, rh, airSea, airSeaPos: airSea == null ? null : Math.max(0, airSea), seaFogIdx: (airSea == null || dewDep == null) ? null : Math.max(0, airSea) * (dewDep < 2 ? 1 : 0.3), cloudLow: avg(cl), windMean: avg(wl),
+  return { sst: avg(ss), wind, gust, wave, vis, dayWind, trend, dayWindEx: dayWind == null ? null : Math.max(0, dayWind - 9), dewDep, rh, airSea, airSeaPos: airSea == null ? null : Math.max(0, airSea), seaFogIdx: (airSea == null || dewDep == null) ? null : Math.max(0, airSea) * (dewDep < 2 ? 1 : 0.3), cloudLow: avg(cl), windMean: avg(wl),
     season: Math.cos(2 * Math.PI * (doy - 191) / 365), morning: h0 < 9 ? 1 : 0, midday: h0 >= 10 && h0 <= 13 ? 1 : 0 };
 }
 
@@ -449,8 +452,9 @@ async function modelSkill(rows, omModel, fogRows, fogModel) {
 // ---------- 4. 모델: 로지스틱 회귀 (배별 절편 + 공통 기울기) ----------
 const visLog = v => v == null ? null : Math.log10(Math.max(v, 50) / 1000);
 const FEATS = {
-  full: ["wind", "gust", "wave", "visLog", "kmaWind", "kmaWave", "windEx", "gustEx", "kmaRough"],
-  om: ["wind", "gust", "wave", "visLog", "windEx", "gustEx"],
+  // dayWindEx·trend: 2년 실적 시간순 3구간 검증에서 오차 0.0155→0.0143, 헛경보 37→27 (2026-12-11)
+  full: ["wind", "gust", "wave", "visLog", "kmaWind", "kmaWave", "windEx", "gustEx", "kmaRough", "dayWindEx", "trend"],
+  om: ["wind", "gust", "wave", "visLog", "windEx", "gustEx", "dayWindEx", "trend"],
   fog: ["visLog", "rh", "windMean", "airSeaPos", "morning", "midday"], // midday: 안개 통제가 10~13시에 몰림(2년 124편 중 85편)
 };
 // 문턱 효과: 일정 세기를 넘는 만큼만 커지는 값, 기상청 예보가 주의보 수준인지
@@ -464,6 +468,7 @@ function monthPrior(rows) {
   const rate = n.map((_, m) => { let nn = 0, kk = 0; for (const [d, wt] of [[-1, .5], [0, 1], [1, .5]]) { const j = (m + d + 12) % 12; nn += n[j] * wt; kk += k[j] * wt; } return (kk + 150 * all) / (nn + 150); });
   return { rate, fn: r => { const p = Math.min(Math.max(rate[+r.date.slice(5, 7) - 1], 1e-4), 0.5); return Math.log(p / (1 - p)); } };
 }
+const WIND_LAMBDA = 0.5; // 같은 검증에서 1보다 0.5가 더 정확
 const FOG_LAMBDA = 5; // 안개 결항은 드물어서 규제를 세게
 const isFog = r => /시계|안개|시정/.test(r.reason || "");
 function fogRule(r) { // 안개 학습 자료가 부족할 때만
@@ -471,7 +476,7 @@ function fogRule(r) { // 안개 학습 자료가 부족할 때만
   if (r.dewDep != null && r.dewDep < 1 && (r.windMean ?? 9) < 5) return 0.15;
   return 0.02;
 }
-const FEAT_KO = { midday: "한낮 시간대(10~13시)", airSeaPos: "바다안개 조건(기온>수온)", windEx: "강풍 초과분", gustEx: "돌풍 초과분", kmaRough: "기상청 주의보 수준", dewDep: "이슬점 차", rh: "습도", airSea: "기온-수온 차", cloudLow: "낮은 구름", windMean: "평균 풍속", season: "계절(여름)", morning: "아침 시간", wind: "모델 풍속", gust: "모델 돌풍", wave: "모델 파고", visLog: "시정", kmaWind: "기상청 풍속", kmaWave: "기상청 파고" };
+const FEAT_KO = { dayWindEx: "그날 가장 센 바람", trend: "출항 뒤 바람 세짐", midday: "한낮 시간대(10~13시)", airSeaPos: "바다안개 조건(기온>수온)", windEx: "강풍 초과분", gustEx: "돌풍 초과분", kmaRough: "기상청 주의보 수준", dewDep: "이슬점 차", rh: "습도", airSea: "기온-수온 차", cloudLow: "낮은 구름", windMean: "평균 풍속", season: "계절(여름)", morning: "아침 시간", wind: "모델 풍속", gust: "모델 돌풍", wave: "모델 파고", visLog: "시정", kmaWind: "기상청 풍속", kmaWave: "기상청 파고" };
 function featVec(r, names, stats, vessels) {
   const x = names.map((n, i) => r[n] == null ? 0 : (r[n] - stats.mean[i]) / stats.sd[i]);
   for (const v of vessels) x.push(r.vesselId === v ? 1 : 0);
@@ -668,7 +673,7 @@ function evaluate(rows, pfn) {
   if (enough) {
     const tr = train.filter(r => r.date < cut), te = train.filter(r => r.date >= cut);
     if (tr.filter(r => r.y).length >= 5 && te.length) {
-      const mFull = fitLogit(tr, FEATS.full), mOm = fitLogit(tr, FEATS.om);
+      const mFull = fitLogit(tr, FEATS.full, WIND_LAMBDA), mOm = fitLogit(tr, FEATS.om, WIND_LAMBDA);
       const baseRate = tr.reduce((s, r) => s + r.y, 0) / tr.length;
       validation = {
         trainFrom: tr[0].date, trainTo: tr.at(-1).date, testFrom: te[0].date, testTo: te.at(-1).date,
@@ -678,8 +683,8 @@ function evaluate(rows, pfn) {
         baseRate: evaluate(te, () => baseRate),
       };
     }
-    models.full = fitLogit(train, FEATS.full);
-    models.om = fitLogit(train, FEATS.om);
+    models.full = fitLogit(train, FEATS.full, WIND_LAMBDA);
+    models.om = fitLogit(train, FEATS.om, WIND_LAMBDA);
   }
   if (enoughFog) {
     const tr = trainFog.filter(r => r.date < cut), te = trainFog.filter(r => r.date >= cut);
@@ -744,26 +749,10 @@ function evaluate(rows, pfn) {
     }
     return { basis: "기본 시간표", list: CFG.fallbackSchedule.sailings.map(s => ({ ...s, date, vesselId: vid(s.vessel), official: null })) };
   }
-  // 같은 날 안개 이어짐: 그날 앞서 '시계제한' 통제가 있으면 뒤 배도 안개로 통제되는 비율(다른 왕복편만, 간격·같은 배 여부별)
+  // 공통 도구: 시각→분, 같은 왕복 묶음
   const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
   const tripIds = rs => { const cur = {}, id = new Map(); for (const r of [...rs].sort((a, b) => a.time.localeCompare(b.time))) { if (r.port === "목포" || cur[r.vessel] == null) cur[r.vessel] = r.time; id.set(r, r.vessel + "|" + cur[r.vessel]); } return id; };
   const gapBand = g => g <= 120 ? "~2시간" : g <= 240 ? "2~4시간" : "4시간~";
-  const sameDayFog = (() => {
-    const byDate = {}; for (const r of actRows) if (r.date < TODAY && ["operated", "cancelled"].includes(r.outcome)) (byDate[r.date] ||= []).push(r);
-    const cell = {}, band = {}, isF = r => r.outcome === "cancelled" && isFog(r);
-    for (const rs of Object.values(byDate)) {
-      if (!rs.some(isF)) continue;
-      const id = tripIds(rs);
-      for (const r of rs) {
-        if (r.outcome === "cancelled" && !isFog(r)) continue;
-        const pr = rs.filter(q => isF(q) && mins(q.time) < mins(r.time) && id.get(q) !== id.get(r)); if (!pr.length) continue;
-        const b = gapBand(mins(r.time) - Math.max(...pr.map(q => mins(q.time)))), sv = pr.some(q => q.vessel === r.vessel) ? "same" : "other";
-        const c = cell[b + "|" + sv] ||= [0, 0], g = band[b] ||= [0, 0]; c[0]++; g[0]++; if (isF(r)) { c[1]++; g[1]++; }
-      }
-    }
-    const rate = {}; for (const [k, [n, c]] of Object.entries(cell)) { const g = band[k.split("|")[0]]; rate[k] = { n, cancelled: c, rate: rd((c + 10 * g[1] / g[0]) / (n + 10), 3) }; }
-    return rate;
-  })();
   // 지연 연쇄: 안개 등으로 늦게 떠난 배(정규 시각이 아닌 출항)가 다음 정규편까지 2시간이 안 되면 다음 편이 통제됐는지
   const dayNo = d => Date.parse(d + "T00:00:00Z") / 864e5;
   const slotDays = {}; for (const r of actRows) (slotDays[`${r.vessel}|${r.port}|${r.time}`] ||= []).push(dayNo(r.date));
@@ -855,6 +844,8 @@ function evaluate(rows, pfn) {
     //    (같은 날 2~3시간 차이라 날씨가 거의 같아서, 서로 독립으로 곱하면 위험을 부풀린다)
     //  - 공식: 한쪽이 통제·비운이면 아직 출항 안 한 다른 쪽도 '결항 예상'으로 표시한다
     const departed = x => /운항중|완료/.test(x.official?.progress || "") || (x.official?.kind === "today" && rt.live?.[`${x.vessel}|${x.via || x.time}`]?.state && rt.live[`${x.vessel}|${x.via || x.time}`].state !== "before");
+    // (시험 후 뺀 규칙) '같은 날 바람 통제 이어짐'·'같은 날 안개 이어짐': 과거 실적으로는 앞 편 통제 뒤 뒤 편 통제 비율이 높지만(바람 95%, 안개 36%),
+    // KOMSA가 뒤 편을 '정상'으로 남겨 둔 실시간 상황만 다시 보면 실제 통제가 바람 1/16, 안개 0/8편이었다(2026-11~12 저장 자료). 한꺼번에 통제한 날이 비율을 부풀림 → 쓰지 않음.
     // 지연 연쇄(오늘만): ① 12시 배 위치 기록에서 정규 시각보다 30분 넘게 지났는데 아직 출항 기록이 없는 배, ② KOMSA 당일 목록의 정규 시각이 아닌 출항
     if (date === TODAY && delayChain.tight.n >= 10) {
       const id = tripIds(sailings), late = [];
@@ -882,22 +873,6 @@ function evaluate(rows, pfn) {
           if (departed(y) || (y.official && ["cancelled", "nonoperating"].includes(y.official.outcome)) || (y.p ?? 0) >= delayChain.tight.rate) continue;
           y.delayChain = { from: `${E.from.time} ${E.from.port}`, how: E.how, gap, n: delayChain.tight.n, cancelled: delayChain.tight.cancelled, rate: delayChain.tight.rate, before: y.p };
           y.p = delayChain.tight.rate;
-        }
-      }
-    }
-    if (date === TODAY) {
-      const fogStops = sailings.filter(x => x.official?.outcome === "cancelled" && isFog({ reason: x.official.reason }));
-      if (fogStops.length) {
-        const id = tripIds(sailings);
-        for (const x of sailings) {
-          if (departed(x) || (x.official && ["cancelled", "nonoperating"].includes(x.official.outcome))) continue;
-          const pr = fogStops.filter(q => mins(q.time) < mins(x.time) && id.get(q) !== id.get(x)); if (!pr.length) continue;
-          const last = pr.reduce((a, b) => mins(a.time) > mins(b.time) ? a : b), gap = mins(x.time) - mins(last.time);
-          const key = gapBand(gap) + "|" + (pr.some(q => q.vessel === x.vessel) ? "same" : "other"), st = sameDayFog[key];
-          if (!st || st.rate <= (x.pFog ?? 0)) continue;
-          x.sameDayFog = { time: last.time, vessel: last.vessel, gap, band: key, rate: st.rate, n: st.n, cancelled: st.cancelled, before: x.pFog };
-          x.pFog = st.rate;
-          x.p = rd(x.pWind != null ? 1 - (1 - x.pWind) * (1 - st.rate) : Math.max(x.p ?? 0, st.rate), 3);
         }
       }
     }
@@ -1070,7 +1045,7 @@ function evaluate(rows, pfn) {
     liveCache: { at: (live.today && sources.find(x => x.key === "komsaToday")?.ok) ? new Date().toISOString() : (prev?.liveCache?.at || null), today: live.today, tomorrow: live.tomorrow },
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
-    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, sameDayFog, delayChain, resume,
+    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, delayChain, resume,
     openMeteoRequests: om.stats,
     model: {
       mode: enough ? "학습 모델" : "기본 규칙(학습 자료 부족)",
