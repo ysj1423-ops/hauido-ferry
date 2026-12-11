@@ -862,7 +862,12 @@ function evaluate(rows, pfn) {
       for (const x of sailings) {
         if (x.official && ["cancelled", "nonoperating"].includes(x.official.outcome)) continue;
         if (at != null && x.port === "목포" && !x.via && mins(x.time) <= at - 30 && Object.keys(rt.today || {}).some(k => k.startsWith(x.vessel + "|"))
-          && !rt.today?.[`${x.vessel}|${x.time}|${x.port}`] && (!rt.live?.[`${x.vessel}|${x.time}`] || rt.live[`${x.vessel}|${x.time}`].state === "before")) {
+          && !rt.today?.[`${x.vessel}|${x.time}|${x.port}`] && (!rt.live?.[`${x.vessel}|${x.time}`] || rt.live[`${x.vessel}|${x.time}`].state === "before")
+          // 위치 기록이 빠지거나 늦게 들어오는 경우가 있어(12/11 헛경보) 두 가지를 더 본다:
+          //  ① KOMSA에 같은 왕복의 뒤 구간이 '운항중·완료'면 늦지 않은 것
+          //  ② 지난 지연 연쇄는 모두 안개 낀 날 → 그날 아침 안개 낌새(안개 확률 5% 이상, 모델 시정 1 km 미만, 시계제한 발표)가 있어야 함
+          && !sailings.some(y => id.get(y) === id.get(x) && y.time > x.time && departed(y))
+          && sailings.some(y => (mins(y.time) <= mins(x.time) + 60 && ((y.pFog ?? 0) >= 0.05 || (y.weather?.visKm ?? 99) < 1)) || (y.official && isFog({ reason: y.official.reason })))) {
           const lag = at - mins(x.time); // 최소 지연(실제는 더 늦을 수 있음)
           for (const y of sailings.filter(y => id.get(y) === id.get(x))) late.push({ v: x.vessel, trip: id.get(x), est: mins(y.time) + lag, from: x, lag, how: `12시 배 위치 기록에 ${x.time} 목포 출항이 아직 없음(${lag}분 이상 늦음)` });
         } else if (x.official?.kind === "today" && x.official.outcome === "operated" && !/증회|증선/.test(x.official.status || "") && !x.via && !isRegular(x, date) && (slotDays[`${x.vessel}|${x.port}|${x.time}`] || []).length < 3)
