@@ -39,7 +39,13 @@ async function get(url, { tries = 4, json = true, timeout = 30000 } = {}) {
       if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
       const t = await r.text();
       return json ? JSON.parse(t) : t;
-    } catch (e) { last = e; if (e.status === 429 || (e.status >= 400 && e.status < 500)) break; await sleep(1500 * (i + 1)); }
+    } catch (e) {
+      // 'fetch failed'만으로는 원인을 알 수 없어 내부 원인 코드(예: ECONNRESET, ETIMEDOUT)를 붙여 남김
+      if (e.cause?.code && !String(e.message).includes(e.cause.code)) e.message += ` (${e.cause.code})`;
+      last = e; if (e.status === 429 || (e.status >= 400 && e.status < 500)) break;
+      // 짧은 네트워크 끊김이 몇 초~수십 초 이어지는 경우가 많아 간격을 늘려가며 재시도(2·6·15초 + 약간의 무작위)
+      if (i < tries - 1) await sleep([2000, 6000, 15000][Math.min(i, 2)] + Math.floor(Math.random() * 1000));
+    }
   }
   throw last;
 }

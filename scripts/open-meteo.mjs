@@ -41,6 +41,7 @@ export function createOpenMeteo({ point, readJSON, writeJSON, fetchImpl = global
   async function get(url) {
     const host = new URL(url).hostname;
     const gate = transport.hosts[host];
+    if (gate?.until > now() + HOUR) gate.until = now(); // 예전 규칙으로 길게 잡힌 대기는 풀어줌
     if (gate?.until > now()) throw new Error(`Open-Meteo cooldown ${host} until ${new Date(gate.until).toISOString()} (${gate.reason})`);
     for (let attempt = 0; attempt < 3; attempt++) {
       let wait = 0;
@@ -58,15 +59,16 @@ export function createOpenMeteo({ point, readJSON, writeJSON, fetchImpl = global
           if (detail) stats.events.at(-1).reason = detail;
           if (hint) stats.events.at(-1).retryAfterMs = hint;
           const message = `Open-Meteo HTTP ${r.status} ${host}${detail ? ": " + detail : ""}`;
-          // Preserve long server deadlines across Actions jobs; do not sleep for an hour.
+          // 429(하루 한도 초과)는 깃허브 실행기 IP를 여러 사용자가 같이 써서 생김. 실행마다 IP가 바뀌므로
+          // 다음 날 0시(UTC)까지 막지 않고 최대 1시간만 쉬었다가 다음 실행에서 다시 시도.
           if (r.status === 429) {
-            cooldown(host, Math.max(HOUR, hint), "HTTP 429");
+            cooldown(host, Math.min(HOUR, Math.max(30 * 60000, hint || 0)), "HTTP 429");
             throw Object.assign(new Error(message), { terminal: true });
           }
           if (![408, 425].includes(r.status) && (r.status < 500 || r.status > 599))
             throw Object.assign(new Error(message), { terminal: true });
           if (hint > 60000) {
-            cooldown(host, hint, `HTTP ${r.status}`);
+            cooldown(host, Math.min(HOUR, hint), `HTTP ${r.status}`);
             throw Object.assign(new Error(`Open-Meteo HTTP ${r.status}, deferred ${host}`), { terminal: true });
           }
           wait = hint;
