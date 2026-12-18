@@ -169,7 +169,7 @@ code{font-family:var(--m);background:var(--bg);padding:1px 5px;border-radius:4px
   #list.cards{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-.offp{color:var(--warn);font-weight:700}.offp.hi{color:var(--stop)}
+.offp,.chg{white-space:nowrap}.offp{color:var(--warn);font-weight:700}.offp.hi{color:var(--stop)}
 </style>
 </head>
 <body>
@@ -238,8 +238,10 @@ function verdict(s){
     if(o==="pending")return{cls:"warn",txt:"공식 "+(O.status||"검토"),lv:1};
     if(o==="operated"){
       if(O.kind==="today"&&dep)return{cls:"off go",txt:/완료/.test(O.progress||"")?"운항 완료":"정상 출항",lv:0};
-      if(O.kind==="today"&&F&&F.outcome==="cancelled")return{cls:"stop",txt:`${F.status} (전날 예보)`,lv:2};
-      if(O.kind==="today"&&F&&F.outcome==="nonoperating")return{cls:"na",txt:`${F.status} (전날 예보)`,lv:-1};
+      // 출항 전 당일 현황의 '정상'은 최종 결정 전 기본 표시인 경우가 많음(과거: 어제 결항 2편 모두 결항, 어제 검토 25편 중 17편 결항) → 어제 공단 발표를 따름
+      if(O.kind==="today"&&F&&F.outcome==="cancelled")return{cls:"stop",txt:`${F.status} (어제 발표)`,lv:2};
+      if(O.kind==="today"&&F&&F.outcome==="nonoperating")return{cls:"na",txt:`${F.status} (어제 발표)`,lv:-1};
+      if(O.kind==="today"&&F&&F.outcome==="pending")return{cls:"warn",txt:`${F.status} (어제 발표)`,lv:1};
       // 공식 발표가 우선. 날씨 예상 위험은 상세 내용과 분석에만 쓴다
       return{cls:"off go",txt:O.kind==="tomorrow"?"운항 예보":"운항 예정",lv:0};}
     return{cls:"na",txt:O.status||"확인 중",lv:-1}}
@@ -326,7 +328,7 @@ function renderList(){
     const F=s.official?.forecast,pre=s.official?.kind==="today"&&s.official.outcome==="operated"&&!/운항중|완료/.test(s.official.progress||"");
     const pm=D.forecastCheck?.matrix?.pending,pn=pm?Object.values(pm).reduce((a,b)=>a+b,0):0;
     const pendNote=pn>=5?`지난 검토 ${pn}편 중 ${pm.cancelled||0}편 통제`:"";
-    const chg=F&&pre&&F.outcome!=="operated"?`<b class="chg">전날 ${esc(F.status)} → 오늘 ${esc(s.official.status)}</b>`:"";
+    const chg=F&&pre&&F.outcome!=="operated"?`<b class="chg">오늘 최종 발표 전</b>`:"";
     const op=offP(s),opTxt=op!=null?(chg?chg+" · ":"")+`<b class="offp ${op>=.5?"hi":""}">결항${chg?"":" 가능성"} ${pct(op)}</b>`:"";
     const sub=op!=null?(verdict(s).txt==="검토 연동"?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${opTxt}`:opTxt):s.official?.outcome==="pending"&&pendNote?pendNote:verdict(s).txt==="검토 연동"&&pendNote?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${pendNote}`:verdict(s).risk?`날씨 위험 ${pct(s.p)} · 변경 가능`:s.linked&&/예상$|연동$/.test(verdict(s).txt)&&!/^운항/.test(verdict(s).txt)?`${s.linked.time} ${esc(s.linked.port)}편 ${esc(s.linked.status)}${s.linked.reason?"("+esc(s.linked.reason)+")":""}에 따름`:lv?`<span class="pos ${lv.state}">${esc(lv.text)}</span>`:chg?chg:s.official?(s.official.outcome==="nonoperating"?"사유: "+esc(s.official.reason||s.official.forecast?.reason||"미기재"):[s.official.reason,s.official.progress].filter(Boolean).join(" · ")||(s.official.kind==="tomorrow"?"다음 날 예보":"당일 현황")):(`결항 ${pct(s.p)}`+((s.flags||[]).includes("disagree")?` · 모델 ${pct(s.pRange[0])}~${pct(s.pRange[1])}`:""))+(s.pFog>=.05?` · <span class="fogtag">안개 ${pct(s.pFog)}</span>`:"");
     const dest=out?s.route.replace("목포-",""):"목포";
