@@ -1,1 +1,1 @@
-{"hosts":{"api.open-meteo.com":{"until":1797292800027,"reason":"HTTP 429"},"historical-forecast-api.open-meteo.com":{"until":1795219212798,"reason":"HTTP 429"}}}
+{"hosts":{"api.open-meteo.com":{"until":1797706899540,"reason":"HTTP 429"},"historical-forecast-api.open-meteo.com":{"until":1795219212798,"reason":"HTTP 429"}}}
