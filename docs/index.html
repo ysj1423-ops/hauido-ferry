@@ -66,6 +66,7 @@ h1 small{font-size:.72rem;font-weight:500;color:var(--muted);margin-left:6px;let
 .first small{color:var(--muted)}
 .fogtag{color:var(--sea)}
 .fogline{font-size:.86rem;color:var(--sea)}
+.warnline{font-size:.86rem;color:var(--stop);font-weight:600}
 .pos{color:var(--sea);font-family:var(--f);font-weight:500}
 .pos.done{color:var(--muted)}
 .sea{display:grid;gap:2px;font-size:.86rem;border-top:1px dashed var(--sea-2);padding-top:8px}
@@ -284,6 +285,19 @@ function render(){
   renderList();renderSide();if(view==="why")renderWhy();
 }
 const ARROW=`<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h10M8.5 4.5 12 8l-3.5 3.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+// 기상청 풍랑·강풍 특보(발효 중) 중 이 날짜에 걸리는 것: 발효 시각 ≤ 그날, 해제 예고일 ≥ 그날(해제 예고 없으면 오늘·내일만)
+function warnLine(d){
+  const W=D.warnings?.list||[];if(!W.length)return"";
+  const ef=w=>(w.effective||w.issued||"").slice(0,10).replace(/\./g,"-");
+  const hit=W.filter(w=>ef(w)<=d.date&&(w.clear?w.clear.date>=d.date:d.date<=addDay(D.today,1)));
+  if(!hit.length)return"";
+  const g={};hit.forEach(w=>{(g[w.type+w.level]||=[]).push(w)});
+  return Object.entries(g).map(([name,ws])=>{
+    const c=ws.map(w=>w.clear).filter(Boolean).sort((a,b)=>(a.date+String(a.to).padStart(2,"0")).localeCompare(b.date+String(b.to).padStart(2,"0"))).at(-1);
+    const cl=c?` · 해제 예고 ${+c.date.slice(8)}일 ${c.from}~${c.to}시`:"";
+    return `<div class="warnline">기상청 ${esc(name)} 발효 중 · ${esc(ws[0].zone)}${ws.length>1?` 외 ${ws.length-1}곳`:""}${cl}</div>`}).join("");
+}
+function addDay(ds,n){const t=new Date(ds+"T00:00:00Z");t.setUTCDate(t.getUTCDate()+n);return t.toISOString().slice(0,10)}
 function atSea(d){
   if(!liveFresh())return "";
   const seen=new Set(),m=[];
@@ -314,6 +328,7 @@ function summary(d){
     <div class="stats">${items.join("")}</div>
     ${fb?`<div class="firsts">${fb}</div>`:""}
     ${d.fogForecast?`<div class="fogline">짙은 안개 예보 (시정 ${d.fogForecast.minKm} km, ${String(d.fogForecast.from).padStart(2,"0")}~${String(d.fogForecast.to+1).padStart(2,"0")}시) · 기상 모델</div>`:""}
+    ${warnLine(d)}
     ${atSea(d)}
     <div class="stats"><span class="wx">모델 최대 풍속 <b>${mx("wind")??"–"}</b> m/s</span>${kmaWave!=null?`<span class="wx">기상청 파고 최대 <b>${kmaWave}</b> m <small>(${esc(k.area)} ${esc(k.kind)})</small></span>`:""}${k?`<span class="wx">${esc(k.sky)}</span>`:""}<span class="wx">항로 지점 모델 파고 <b>${mx("wave")??"–"}</b> m</span></div></div>`;
 }

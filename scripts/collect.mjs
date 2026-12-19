@@ -31,7 +31,11 @@ const addDays = (s, n) => ymd(new Date(Date.parse(s + "T00:00:00Z") + n * 86400e
 const TODAY = ymd(nowKst());
 const compact = s => s.replaceAll("-", "");
 
+// 접속 자체가 안 된 사이트(연결 시간 초과)는 같은 실행에서 같은 컴퓨터로 다시 붙어도 대개 안 되므로, 이후 요청은 한 번만 시도
+const deadHosts = new Set();
 async function get(url, { tries = 4, json = true, timeout = 30000 } = {}) {
+  const host = new URL(url).hostname;
+  if (deadHosts.has(host)) tries = 1;
   let last;
   for (let i = 0; i < tries; i++) {
     try {
@@ -47,6 +51,7 @@ async function get(url, { tries = 4, json = true, timeout = 30000 } = {}) {
       if (i < tries - 1) await sleep([2000, 6000, 15000][Math.min(i, 2)] + Math.floor(Math.random() * 1000));
     }
   }
+  if (/CONNECT_TIMEOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/.test(String(last?.message))) deadHosts.add(host);
   throw last;
 }
 async function source(key, name, fn) {
@@ -298,6 +303,25 @@ async function kmaMid() {
     const m = /(\d{4})\.(\d{2})\.(\d{2})\s*(오전|오후)?/.exec(d.ef_nm || "");
     return m ? { date: `${m[1]}-${m[2]}-${m[3]}`, part: m[4] || "종일", waveMin: d.wh_min_val, waveMax: d.wh_max_val, sky: d.sky_sts_nm } : null;
   }).filter(Boolean);
+}
+// 기상청 기상특보(풍랑·강풍): 현재 발효 중인 특보 목록에서 서해남부 바다(S123…)와 신안·목포 쪽 지역만 고름.
+// 과거 특보 조회는 로그인이 필요해 받을 수 없어서, 받을 때마다 warn-archive.json에 쌓아 나중에 학습·검증에 씀.
+function warnClearWindow(txt, base) {
+  const m = /(\d{1,2})일\s*(\d{1,2})시\s*~\s*(\d{1,2})시/.exec(txt || "");
+  if (!m) return null;
+  let [y, mo] = base.split("-").map(Number); const day = +m[1];
+  if (day < +base.slice(8, 10) - 15) { mo++; if (mo > 12) { mo = 1; y++; } }
+  const d = `${y}-${String(mo).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { date: d, from: +m[2], to: +m[3] };
+}
+async function kmaWarn() {
+  const j = await get("https://marine.kma.go.kr/mmis_marine_api/v1/kma/warn/list");
+  if (!Array.isArray(j?.payload)) throw new Error("특보 목록 형식이 다름");
+  return j.payload
+    .filter(w => /^S123/.test(w.warn_zone_cd || "") || /흑산|신안|목포|무안/.test(w.warn_zone_nm || ""))
+    .filter(w => /풍랑|강풍/.test(w.warn_tp_nm || "") && w.warn_cmd_nm !== "해제")
+    .map(w => ({ zone: w.warn_zone_nm, zoneId: w.warn_zone_cd, type: w.warn_tp_nm, level: w.warn_lvl_nm, cmd: w.warn_cmd_nm,
+      issued: w.tm_fc, effective: w.tm_ef, clearNotice: w.clr_ntc_tm || null, clear: warnClearWindow(w.clr_ntc_tm, TODAY) }));
 }
 const kmaFor = (periods, date, hour) => {
   const part = hour < 12 ? "오전" : "오후";
@@ -605,6 +629,13 @@ function evaluate(rows, pfn) {
   const kc = prev?.kmaCache || {};
   if (!kmaNow && kc.short && ageH(kc.shortAt) < 12) { kmaNow = kc.short; keepNote("kma", kc.shortAt); }
   if (!kmaMidNow && kc.mid && ageH(kc.midAt) < 12) { kmaMidNow = kc.mid; keepNote("kmaMid", kc.midAt); }
+  let warnNow = await source("kmaWarn", "기상청 풍랑·강풍 특보", kmaWarn);
+  if (!warnNow && prev?.warnings?.list && ageH(prev.warnings.at) < 6) { warnNow = prev.warnings.list; keepNote("kmaWarn", prev.warnings.at); }
+  if (warnNow && sources.find(x => x.key === "kmaWarn")?.ok) {
+    const arc = readJSON("warn-archive.json", {});
+    for (const w of warnNow) { const k = `${w.zoneId}|${w.type}|${w.level}|${w.issued}`; arc[k] ||= { ...w, firstSeen: new Date().toISOString() }; arc[k].lastSeen = new Date().toISOString(); }
+    writeJSON("warn-archive.json", arc);
+  }
   if (kmaMidNow?.length) { const arc = readJSON("kma-mid-archive.json", {}); arc[TODAY] ||= kmaMidNow; writeJSON("kma-mid-archive.json", arc); }
   await source("kmaArchive", "기상청 해상예보 과거 발표분", async () => {
     const dates = [...new Set(Object.values(act.rows).map(r => r.date))].filter(d => d < TODAY).sort().reverse();
@@ -1051,6 +1082,7 @@ function evaluate(rows, pfn) {
     liveCache: { at: (live.today && sources.find(x => x.key === "komsaToday")?.ok) ? new Date().toISOString() : (prev?.liveCache?.at || null), today: live.today, tomorrow: live.tomorrow },
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
+    warnings: warnNow ? { at: sources.find(x => x.key === "kmaWarn")?.ok ? new Date().toISOString() : (prev?.warnings?.at || null), list: warnNow } : null,
     days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, delayChain, resume,
     openMeteoRequests: om.stats,
     model: {
