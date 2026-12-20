@@ -334,7 +334,7 @@ function summary(d){
     ${d.fogForecast?`<div class="fogline">짙은 안개 예보 (시정 ${d.fogForecast.minKm} km, ${String(d.fogForecast.from).padStart(2,"0")}~${String(d.fogForecast.to+1).padStart(2,"0")}시) · 기상 모델</div>`:""}
     ${warnLine(d)}
     ${atSea(d)}
-    <div class="stats"><span class="wx">모델 최대 풍속 <b>${mx("wind")??"–"}</b> m/s</span>${kmaWave!=null?`<span class="wx">기상청 파고 최대 <b>${kmaWave}</b> m <small>(${esc(k.area)} ${esc(k.kind)})</small></span>`:""}${k?`<span class="wx">${esc(k.sky)}</span>`:""}<span class="wx">항로 지점 모델 파고 <b>${mx("wave")??"–"}</b> m</span></div></div>`;
+    <div class="stats"><span class="wx">모델 최대 풍속 <b>${mx("wind")??"–"}</b> m/s</span>${kmaWave!=null?(k.kind==="중기"?`<span class="wx">기상청 파고 <b>${Math.min(...d.sailings.map(s=>parseFloat(s.kma?.wave)).filter(x=>!isNaN(x)))}~${kmaWave}</b> m <small>(서해남부 앞바다~먼바다 전체 · 중기, 항로 파고 아님)</small></span>`:`<span class="wx">기상청 파고 최대 <b>${kmaWave}</b> m <small>(${esc(k.area)} ${esc(k.kind)})</small></span>`):""}${k?`<span class="wx">${esc(k.sky)}</span>`:""}<span class="wx">항로 지점 모델 파고 <b>${mx("wave")??"–"}</b> m</span></div></div>`;
 }
 function renderList(){
   const d=D.days[day];if(!d){$("list").innerHTML="";return}
