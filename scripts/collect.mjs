@@ -1057,13 +1057,18 @@ function evaluate(rows, pfn) {
       table: [0.02, 0.1, 0.2, 0.35, 0.5, 0.8].map(p => ({ p, operated: rd(offPick(by.operated, w, "operated", p), 3), pending: rd(offPick(by.pending, w, "pending", p), 3) })) };
   }
   if (offModel) {
-    for (const d of out) for (const x of d.sailings) {
+    for (const d of out) {
+    // 당일 현황에서 한 편이라도 통제·비운·출항이 있으면 공단이 그날 현황을 손본 것 → 남은 '정상'은 실제 결정(전날 예보는 무시)
+    const pageLive = d.sailings.some(x => x.official?.kind === "today" && (x.official.outcome !== "operated" || /운항중|완료/.test(x.official.progress || "")));
+    for (const x of d.sailings) {
       const O = x.official; if (!O || x.p == null) continue;
       if (/운항중|완료/.test(O.progress || "") || (O.kind === "today" && x.live && x.live.state && x.live.state !== "before")) continue;
       if (["cancelled", "nonoperating"].includes(O.outcome) || (x.linked && x.linked.outcome !== "pending")) continue;
-      if (O.kind === "today" && O.forecast && O.forecast.outcome !== "pending") continue;
-      const st = O.outcome === "pending" || O.forecast?.outcome === "pending" || x.linked?.outcome === "pending" ? "pending" : O.outcome === "operated" ? "operated" : null;
+      const F = O.kind === "today" && pageLive ? null : O.forecast;
+      if (O.kind === "today" && F && F.outcome !== "pending") continue;
+      const st = O.outcome === "pending" || F?.outcome === "pending" || x.linked?.outcome === "pending" ? "pending" : O.outcome === "operated" ? "operated" : null;
       if (st) { x.pOff = rd(offPick(offModel.by[st], offModel.w, st, x.p), 3); x.pOffMethod = offModel.by[st].method; }
+    }
     }
   }
 
