@@ -955,6 +955,31 @@ function evaluate(rows, pfn) {
     out.push({ date, scheduleBasis: sch.basis, sailings: shown, fogForecast });
   }
 
+  // 5-1) 날짜 거리 보정(2~4일 뒤, 공식 발표 전 배편만)
+  // 먼 날짜일수록 모델 바람이 약하게 나와(6일 전 예보가 하루 전보다 평균 3 m/s 낮음) 확률이 실제보다 낮았다.
+  // 11/18~12/21 저장본(34일, 1374편)으로 날짜 하나씩 빼고 시험: 그대로 밀기는 오차가 가장 작았지만 바람 많은 철 자료뿐이라
+  // 절반만 밀기를 씀 → 오차(Brier) 0.0914→0.0761, 20%↑ 맞힘 133→156(헛경보 13→42), 50%↑ 맞힘 94→119(헛경보 3→7).
+  // 7~8일 뒤는 보정이 오히려 나빠서 넣지 않음. 계절이 바뀌면 lead-archive.json으로 다시 검증할 것.
+  const LEAD_SHIFT = { a: 0.893, c: 0.078 };
+  const leadOf = date => Math.round((Date.parse(date) - Date.parse(TODAY)) / 864e5);
+  for (const d of out) {
+    const L = leadOf(d.date); if (L < 2 || L > 4) continue;
+    for (const x of d.sailings) {
+      if (x.official || x.p == null) continue;
+      x.pRaw = x.p; x.p = rd(sig(logitP(x.p) + LEAD_SHIFT.a + LEAD_SHIFT.c * (L - 3)), 3); x.leadAdj = L;
+    }
+  }
+  // 날짜 거리별 확률 기록(하루 한 번, 12시 이후 첫 실행): 보정을 나중에 다시 검증하는 데 씀
+  if (nowKst().getUTCHours() >= 12) {
+    const la = readJSON("lead-archive.json", {});
+    if (!la[TODAY]) {
+      la[TODAY] = {};
+      for (const d of out) { const L = leadOf(d.date); if (L < 1) continue;
+        la[TODAY][d.date] = Object.fromEntries(d.sailings.filter(x => (x.pRaw ?? x.p) != null).map(x => [`${x.time}|${x.vessel}|${x.port}`, x.pRaw ?? x.p])); }
+      writeJSON("lead-archive.json", la);
+    }
+  }
+
   // 6) 공식 발표 변화 감지 + 알림
   const prevMap = new Map();
   const norm = st => ({ "운항": "정상", "비운항": "비운", "결항": "통제" })[(st || "").trim()] || (st || "").trim();
