@@ -980,6 +980,24 @@ function evaluate(rows, pfn) {
     }
   }
 
+  // 5-2) 어제 공단이 결항·검토로 예보한 배가 오늘 현황에 '정상'으로 있을 때, 그 '정상'이 실제 결정인지 배편마다 따로 판단
+  // 공단은 당일 현황을 한꺼번에 고치지 않는다(12/25: 첫배가 떠난 뒤에도 10:30편부터는 기본값 '정상'으로 남아 있다가 07:30에 통제).
+  // 그래서 '다른 배가 떠났다·통제됐다'는 근거로 쓰지 않고, 그 배가 (1) 오늘 통제됐다가 정상으로 돌아왔거나 (2) 같은 왕복의 배가 이미 떠났을 때만 믿는다.
+  {
+    const key = s => `${s.time}|${s.vessel}|${s.port}`, isDep = s => /운항중|완료/.test(s.official?.progress || "");
+    const before = new Map((prev?.days?.find(d => d.date === TODAY)?.sailings || []).map(s => [key(s), s.official]));
+    for (const d of out) {
+      if (d.date !== TODAY) continue;
+      const id = tripIds(d.sailings);
+      for (const s of d.sailings) {
+        const O = s.official; if (O?.kind !== "today") continue;
+        const b = before.get(key(s));
+        O.stopped = O.outcome === "cancelled" || (b?.kind === "today" && (b.outcome === "cancelled" || !!b.stopped));
+        O.confirmed = O.outcome === "operated" && (O.stopped || isDep(s) || d.sailings.some(y => id.get(y) === id.get(s) && isDep(y)));
+      }
+    }
+  }
+
   // 6) 공식 발표 변화 감지 + 알림
   const prevMap = new Map();
   const norm = st => ({ "운항": "정상", "비운항": "비운", "결항": "통제" })[(st || "").trim()] || (st || "").trim();
@@ -1083,13 +1101,11 @@ function evaluate(rows, pfn) {
   }
   if (offModel) {
     for (const d of out) {
-    // 당일 현황에서 한 편이라도 통제·비운·출항이 있으면 공단이 그날 현황을 손본 것 → 남은 '정상'은 실제 결정(전날 예보는 무시)
-    const pageLive = d.sailings.some(x => x.official?.kind === "today" && (x.official.outcome !== "operated" || /운항중|완료/.test(x.official.progress || "")));
     for (const x of d.sailings) {
       const O = x.official; if (!O || x.p == null) continue;
       if (/운항중|완료/.test(O.progress || "") || (O.kind === "today" && x.live && x.live.state && x.live.state !== "before")) continue;
       if (["cancelled", "nonoperating"].includes(O.outcome) || (x.linked && x.linked.outcome !== "pending")) continue;
-      const F = O.kind === "today" && pageLive ? null : O.forecast;
+      const F = O.confirmed ? null : O.forecast; // 실제 결정으로 확인된 '정상'이면 전날 예보는 무시
       if (O.kind === "today" && F && F.outcome !== "pending") continue;
       const st = O.outcome === "pending" || F?.outcome === "pending" || x.linked?.outcome === "pending" ? "pending" : O.outcome === "operated" ? "operated" : null;
       if (st) { x.pOff = rd(offPick(offModel.by[st], offModel.w, st, x.p), 3); x.pOffMethod = offModel.by[st].method; }
