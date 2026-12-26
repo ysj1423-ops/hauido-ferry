@@ -171,6 +171,7 @@ code{font-family:var(--m);background:var(--bg);padding:1px 5px;border-radius:4px
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .offp,.chg{white-space:nowrap}.offp{color:var(--warn);font-weight:700}.offp.hi{color:var(--stop)}
+.resm{white-space:nowrap;color:var(--go);font-weight:700}
 </style>
 </head>
 <body>
@@ -235,6 +236,10 @@ function offP(s){const O=s.official;if(s.pOff==null||!O)return null;
   if(/운항중|완료/.test(O.progress||"")||(liveFresh()&&s.live&&s.live.state!=="before"))return null;
   const pend=O.outcome==="pending"||(!sure(s)&&O.forecast?.outcome==="pending")||s.linked?.outcome==="pending";
   return pend||s.pOff>=.2?s.pOff:null}
+// 공식 통제편이 다시 뜰 가능성: 30% 이상이고 출항까지 2시간 넘게 남았을 때만(왕복 첫 배 기준, 2시간 안쪽에서는 40편 중 1편만 바뀜)
+function reP(s){const O=s.official;if(s.pRestart==null||s.pRestart<.3||O?.kind!=="today"||O.outcome!=="cancelled")return null;
+  const k=new Date(Date.now()+9*36e5),[h,m]=(s.restartFrom||s.time).split(":").map(Number);
+  return h*60+m-k.getUTCHours()*60-k.getUTCMinutes()>120?s.pRestart:null}
 function verdict(s){
   const O=s.official;
   // 왕복의 다른 구간이 공식 통제·비운이면 이 구간도 못 간다(아직 출항 전일 때)
@@ -352,7 +357,7 @@ function renderList(){
     const pendNote=pn>=5?`지난 검토 ${pn}편 중 ${pm.cancelled||0}편 통제`:"";
     const chg=F&&pre&&!sure(s)&&F.outcome!=="operated"?`<b class="chg">오늘 최종 발표 전</b>`:"";
     const op=offP(s),opTxt=op!=null?(chg?chg+" · ":"")+`<b class="offp ${op>=.5?"hi":""}">결항${chg?"":" 가능성"} ${pct(op)}</b>`:"";
-    const sub=op!=null?(verdict(s).txt==="검토 연동"?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${opTxt}`:opTxt):s.official?.outcome==="pending"&&pendNote?pendNote:verdict(s).txt==="검토 연동"&&pendNote?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${pendNote}`:verdict(s).risk?`날씨 위험 ${pct(s.p)} · 변경 가능`:s.linked&&/예상$|연동$/.test(verdict(s).txt)&&!/^운항/.test(verdict(s).txt)?`${s.linked.time} ${esc(s.linked.port)}편 ${esc(s.linked.status)}${s.linked.reason?"("+esc(s.linked.reason)+")":""}에 따름`:lv?`<span class="pos ${lv.state}">${esc(lv.text)}</span>`:chg?chg:s.official?(s.official.outcome==="nonoperating"?"사유: "+esc(s.official.reason||s.official.forecast?.reason||"미기재"):[s.official.reason,s.official.progress].filter(Boolean).join(" · ")||(s.official.kind==="tomorrow"?"다음 날 예보":"당일 현황")):(`결항 ${pct(s.p)}`+((s.flags||[]).includes("disagree")?` · 모델 ${pct(s.pRange[0])}~${pct(s.pRange[1])}`:""))+(s.pFog>=.05?` · <span class="fogtag">안개 ${pct(s.pFog)}</span>`:"");
+    const sub=reP(s)!=null?`${esc(s.official.reason||"통제")} · <b class="resm">재개 가능성 ${pct(reP(s))}</b>`:op!=null?(verdict(s).txt==="검토 연동"?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${opTxt}`:opTxt):s.official?.outcome==="pending"&&pendNote?pendNote:verdict(s).txt==="검토 연동"&&pendNote?`${s.linked.time} ${esc(s.linked.port)}편 검토 · ${pendNote}`:verdict(s).risk?`날씨 위험 ${pct(s.p)} · 변경 가능`:s.linked&&/예상$|연동$/.test(verdict(s).txt)&&!/^운항/.test(verdict(s).txt)?`${s.linked.time} ${esc(s.linked.port)}편 ${esc(s.linked.status)}${s.linked.reason?"("+esc(s.linked.reason)+")":""}에 따름`:lv?`<span class="pos ${lv.state}">${esc(lv.text)}</span>`:chg?chg:s.official?(s.official.outcome==="nonoperating"?"사유: "+esc(s.official.reason||s.official.forecast?.reason||"미기재"):[s.official.reason,s.official.progress].filter(Boolean).join(" · ")||(s.official.kind==="tomorrow"?"다음 날 예보":"당일 현황")):(`결항 ${pct(s.p)}`+((s.flags||[]).includes("disagree")?` · 모델 ${pct(s.pRange[0])}~${pct(s.pRange[1])}`:""))+(s.pFog>=.05?` · <span class="fogtag">안개 ${pct(s.pFog)}</span>`:"");
     const dest=out?s.route.replace("목포-",""):"목포";
     return `<div class="sail"><button aria-expanded="${open.has(id)}" data-id="${id}">
       <span class="dir ${out?"":"in"}" title="${out?"목포 출발":"섬 출발"}">${ARROW}</span>
@@ -362,7 +367,7 @@ function renderList(){
     </button>${open.has(id)?detail(s):""}</div>`}).join("");
   $("hero").innerHTML=summary(d);
   if(mode==="table"){$("list").className="list";$("list").innerHTML=ss.length?`<div class="panel tw"><table class="ttab"><tr><th>시각</th><th>배</th><th>구간</th><th>상태</th><th>비고</th></tr>${ss.map(s=>{const v=verdict(s),out=isOut(s);
-      const note=offP(s)!=null?`결항 가능성 ${pct(offP(s))}`:v.risk?`날씨 위험 ${pct(s.p)} · 변경 가능`:s.linked&&/예상$|연동$/.test(v.txt)&&!/^운항/.test(v.txt)?`${s.linked.time} ${s.linked.port}편 ${s.linked.status}에 따름`:liveFresh()&&s.live&&s.live.state!=="before"?s.live.text:s.official?[s.official.reason,s.official.progress].filter(Boolean).join(" · "):`결항 ${pct(s.p)}${s.pFog>=.05?` · 안개 ${pct(s.pFog)}`:""}`;
+      const note=reP(s)!=null?`${s.official.reason||"통제"} · 재개 가능성 ${pct(reP(s))}`:offP(s)!=null?`결항 가능성 ${pct(offP(s))}`:v.risk?`날씨 위험 ${pct(s.p)} · 변경 가능`:s.linked&&/예상$|연동$/.test(v.txt)&&!/^운항/.test(v.txt)?`${s.linked.time} ${s.linked.port}편 ${s.linked.status}에 따름`:liveFresh()&&s.live&&s.live.state!=="before"?s.live.text:s.official?[s.official.reason,s.official.progress].filter(Boolean).join(" · "):`결항 ${pct(s.p)}${s.pFog>=.05?` · 안개 ${pct(s.pFog)}`:""}`;
       return `<tr><td class="tm">${s.approx?"약 ":""}${s.time}</td><td>${esc(s.vessel)}</td><td>${esc(s.port)} → ${esc(out?s.route.replace("목포-",""):"목포")}</td><td><span class="s ${v.cls}">${esc(v.txt)}</span></td><td>${esc(note)}</td></tr>`}).join("")}</table></div>`:`<p class="empty">조건에 맞는 배편이 없습니다</p>`;return}
   $("list").className="list cards";
   $("list").innerHTML=cards||`<p class="empty">조건에 맞는 배편이 없습니다</p>`;
@@ -397,7 +402,9 @@ function detail(s){
   const offRisk=op!=null&&om?`<div class="lbl">공식 발표 기준으로 표시합니다. <b>결항 가능성 ${pct(op)}</b> — 지난 ${om.days}일 동안 전날 공식 '${st==="pending"?"검토":"운항"}' ${om.by[st].n}편 중 실제 통제 ${om.by[st].cancelled}편${s.p!=null?`, 날씨 위험 ${pct(s.p)}`:""} ${om.by[st].method==="weather"?"(이 경우는 날씨 위험이 가장 잘 맞아 그대로 씀)":om.by[st].method==="combined"?"(공식 상태와 날씨 위험을 함께 반영)":"(지난 비율 그대로)"}</div>`
     :s.official&&s.official.outcome==="operated"&&s.p!=null?`<div class="lbl">공식 발표 기준으로 표시합니다. 참고: 날씨로 본 결항 예상 ${pct(s.p)}</div>`:"";
   const dly=s.delayChain?`<div class="lbl"><b>지연 연쇄</b> — ${esc(s.delayChain.how)}. 늦게 떠난 배가 다음 정규편까지 2시간이 안 되면 과거 ${s.delayChain.n}번 중 ${s.delayChain.cancelled}번 다음 편이 통제(대부분 시계제한) → ${pct(s.delayChain.before)} → ${pct(s.delayChain.rate)}</div>`:"";
-  return `<div class="more">${dly}${offRisk}${tripNote}${viaNote}${chain}
+  const wz=(D.warnings?.list||[]).filter(w=>/중부서해앞바다/.test(w.zone)&&w.clear).at(-1)?.clear;
+  const rst=reP(s)!=null&&D.restart?`<div class="lbl"><b class="resm">재개 가능성 ${pct(reP(s))}</b> — 첫배부터 통제된 과거 ${D.restart.days}일의 10시 이후 ${D.restart.rows}편 중 ${D.restart.resumed}편이 다시 떴고, 출항 무렵 바람 예보(${s.weather?.wind??"–"} m/s)를 넣어 왕복 단위로 계산했습니다. 공식 상태는 '통제'입니다.${wz?`<br>기상청 앞바다 특보 해제 예고는 ${+wz.date.slice(8)}일 ${wz.from}~${wz.to}시입니다(계산에는 들어가지 않음).`:""}</div>`:"";
+  return `<div class="more">${rst}${dly}${offRisk}${tripNote}${viaNote}${chain}
     <div class="kv"><div><small>풍속</small><b>${w.wind??"–"}</b> m/s</div><div><small>돌풍</small><b>${w.gust??"–"}</b> m/s</div><div><small>지점 모델 파고</small><b>${w.wave??"–"}</b> m</div><div><small>시정</small><b>${w.visKm??"–"}</b> km</div></div>
     ${k?`<div><span class="lbl">기상청 ${esc(k.kind)} 해상예보 (${esc(k.area)}, ${esc(k.part)})</span><br>${k.wind?`풍속 ${esc(k.wind)} m/s · `:""}파고 ${esc(k.wave)} m · ${esc(k.sky)}</div>`:`<div class="lbl">기상청 해상예보 범위 밖</div>`}
     ${s.pWind!=null||s.pFog!=null?`<div><span class="lbl">결항 원인별 확률</span><br>바람·파도 ${pct(s.pWind)} <small class="lbl">(${esc(s.method||"단순 평균")})</small> · 안개 ${pct(s.pFog)} <small class="lbl">(${esc(s.fogMethod||"단순 평균")})</small></div>`:""}
@@ -439,6 +446,10 @@ function renderWhy(){
     ${Object.keys(D.forecastCheck.byRisk).length?`<p class="lbl">전날 '운항' 예보였을 때, 이 사이트의 날씨 위험별 실제 통제: ${Object.entries(D.forecastCheck.byRisk).map(([b,x])=>`${b} ${x.cancelled}/${x.n}편`).join(" · ")}</p>`:""}
     ${D.forecastCheck.misses.length?`<p class="lbl">'운항' 예보 → 실제 통제: ${D.forecastCheck.misses.map(m=>`${m.date.slice(5)} ${m.time} ${esc(m.vessel)}${m.p!=null?" (날씨 위험 "+pct(m.p)+")":""}`).join(", ")}</p>`:""}`
     :`<p>11/19부터 KOMSA 전날 예보를 저장하기 시작했습니다. 하루가 지나 실제 결과가 확정되면 여기서 비교합니다.</p>`}</section>`:""}
+  ${D.restart?`<section class="panel"><h2>통제된 배가 다시 뜰 가능성</h2>
+    <p>첫배부터 바람·파도로 통제된 ${D.restart.days}일의 10시 이후 ${D.restart.rows}편 중 ${D.restart.resumed}편이 다시 떴습니다.</p>
+    <div class="tw"><table><tr><th>출항 무렵 바람</th><th>다시 뜬 배</th><th>날수</th></tr>${D.restart.bins.filter(b=>b.n).map(b=>`<tr><td>${b.to>90?`${b.from} m/s 이상`:b.from?`${b.from}~${b.to} m/s`:`${b.to} m/s 미만`}</td><td>${b.resumed}/${b.n}편 (${Math.round(b.resumed/b.n*100)}%)</td><td>${b.days}일</td></tr>`).join("")}</table></div>
+    <p class="lbl">당일 통제편에 30% 이상일 때만, 왕복 첫 배 출항 2시간 전까지 표시합니다. 사례가 적어 80%까지만, 정오 전 출발은 50%까지만 보여 줍니다. 공식 표시는 바꾸지 않습니다.</p></section>`:""}
   ${D.resume?.after1?`<section class="panel"><h2>연속 통제 뒤 운항 재개</h2>
     <p>'전면 통제가 2일 이상 이어지면 날씨가 조금 풀릴 때 한 번쯤은 운항한다'는 예상을 확인하는 표입니다. 전면 통제 다음 날 1편이라도 운항한 비율을 비교합니다.</p>
     <div class="tw"><table><tr><th>앞선 전면 통제</th><th>다음 날 1편 이상 운항</th></tr>

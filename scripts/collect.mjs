@@ -998,6 +998,43 @@ function evaluate(rows, pfn) {
     }
   }
 
+  // 5-3) 당일 '통제'가 풀려 다시 뜰 가능성
+  // 대상: 첫배(08:30 전)부터 모두 바람·파도로 통제된 날의 10시 이후 통제편. 오후에 새로 시작된 통제는 풀린 적이 없어 제외.
+  // 과거 61일 545편, 하루씩 빼고 시험: Brier 0.0997(평균만 쓰면 0.1839), 예측 50%→실제 53%, 29%→35%, 93%→88%.
+  // 공단이 '내일 결항'으로 예보한 배는 78편 중 1편만 떠서 표시하지 않는다.
+  let restart = null;
+  {
+    const HM = t => +t.slice(0, 2) * 60 + +t.slice(3, 5), CAP = 0.8; // 바람이 약한 재개 사례는 며칠뿐이라 80%까지만
+    const byDay = {}; for (const r of all) (byDay[r.date] ||= []).push(r);
+    const rs = [];
+    for (const R of Object.values(byDay)) {
+      const am = R.filter(r => r.time < "08:30");
+      if (am.length < 3 || !am.every(r => r.cancelled && !isFog(r))) continue;
+      for (const r of R) if (r.time >= "10:00" && r.wind != null) rs.push({ date: r.date, wind: r.wind, vesselId: "all", y: r.cancelled ? 0 : 1 });
+    }
+    const pos = rs.filter(r => r.y).length;
+    if (pos >= 20 && rs.length - pos >= 20) {
+      const m = fitLogit(rs, ["wind"], 1), edges = [0, 9, 10.5, 11.5, 12.5, 14, 99];
+      restart = { rows: rs.length, days: new Set(rs.map(r => r.date)).size, resumed: pos,
+        bins: edges.slice(0, -1).map((a, i) => { const v = rs.filter(r => r.wind >= a && r.wind < edges[i + 1]); return { from: a, to: edges[i + 1], n: v.length, resumed: v.filter(r => r.y).length, days: new Set(v.map(r => r.date)).size }; }) };
+      const d = out.find(x => x.date === TODAY), S = (d?.sailings || []).filter(x => x.official?.kind === "today");
+      const am = S.filter(x => x.time < "08:30" && x.official.outcome !== "nonoperating");
+      if (am.length >= 3 && am.every(x => x.official.outcome === "cancelled" && !isFog({ reason: x.official.reason }))) {
+        const id = tripIds(d.sailings), nowM = nowKst().getUTCHours() * 60 + nowKst().getUTCMinutes();
+        for (const x of S) if (x.time >= "10:00" && x.official.outcome === "cancelled" && !isFog({ reason: x.official.reason }) && x.weather?.wind != null)
+          x.pRestart = Math.min(CAP, predict(m, { wind: x.weather.wind, vesselId: "all" }));
+        // 왕복은 함께 움직이므로 가장 낮은 값을 쓰고, 왕복의 앞 배 시각이 이미 지났으면 표시하지 않음
+        for (const t of new Set(id.values())) {
+          const L = d.sailings.filter(x => id.get(x) === t), v = L.filter(x => x.pRestart != null);
+          const from = L.map(x => x.time).sort()[0], ok = v.length === L.length && HM(from) > nowM;
+          // 정오 전 출발은 예측 30% 이상이던 14편 중 7편만 다시 떠서 50%까지만
+          const q = rd(Math.min(from < "12:00" ? 0.5 : CAP, ...v.map(x => x.pRestart)), 3);
+          for (const x of L) { x.pRestart = ok ? q : undefined; x.restartFrom = ok ? from : undefined; }
+        }
+      }
+    }
+  }
+
   // 6) 공식 발표 변화 감지 + 알림
   const prevMap = new Map();
   const norm = st => ({ "운항": "정상", "비운항": "비운", "결항": "통제" })[(st || "").trim()] || (st || "").trim();
@@ -1129,7 +1166,7 @@ function evaluate(rows, pfn) {
     kmaCache: { short: kmaNow, shortAt: sources.find(x => x.key === "kma")?.ok ? new Date().toISOString() : (prev?.kmaCache?.shortAt || null),
       mid: kmaMidNow, midAt: sources.find(x => x.key === "kmaMid")?.ok ? new Date().toISOString() : (prev?.kmaCache?.midAt || null) },
     warnings: warnNow ? { at: sources.find(x => x.key === "kmaWarn")?.ok ? new Date().toISOString() : (prev?.warnings?.at || null), list: warnNow } : null,
-    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, delayChain, resume,
+    days: out, changeLog, sources, forecastMemo: memo, forecastCheck: fCheck, offModel, delayChain, resume, restart,
     openMeteoRequests: om.stats,
     model: {
       mode: enough ? "학습 모델" : "기본 규칙(학습 자료 부족)",
