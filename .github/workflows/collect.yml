@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       quick:
-        description: "접속 실패 뒤 빠른 재시도 실행이면 1"
+        description: "접속 실패 뒤 빠른 재시도 실행이면 연속 몇 번째인지(1~3)"
         required: false
         default: "0"
 permissions:
@@ -91,10 +91,11 @@ jobs:
           done
           wait=$((best - now - 45)); [ $wait -lt 0 ] && wait=0
           # 공단·기상청 접속이 실패했으면(깃허브 실행 컴퓨터에서 접속이 막히는 때가 있음) 다음 실행을 약 4분 뒤로 당겨
-          # 새 실행 컴퓨터로 한 번 더 받아 본다. 빠른 재시도는 연속 한 번만(요청이 몰리지 않도록).
+          # 새 실행 컴퓨터로 한 번 더 받아 본다. 빠른 재시도는 연속 세 번까지만(요청이 몰리지 않도록).
           quick=0
+          tried=$(printf '%s' "${{ github.event.inputs.quick }}" | grep -E '^[0-3]$' || echo 0)
           failed=$(node -e "const d=require('./docs/data/latest.json');const f=k=>(d.sources||[]).some(s=>s.key===k&&!s.ok);console.log(f('komsaToday')||f('komsaTomorrow')||f('kma')?1:0)" 2>/dev/null || echo 0)
-          if [ "$failed" = 1 ] && [ "${{ github.event.inputs.quick }}" != "1" ] && [ $wait -gt 300 ]; then wait=240; quick=1; echo "접속 실패 → 4분 뒤 빠른 재시도"; fi
+          if [ "$failed" = 1 ] && [ "$tried" -lt 3 ] && [ $wait -gt 300 ]; then wait=240; quick=$((tried + 1)); echo "접속 실패 → 4분 뒤 빠른 재시도($quick번째)"; fi
           [ $wait -gt 4200 ] && wait=4200   # 실행 시간 제한(90분) 안에 반드시 다음 실행을 시작하도록
           echo "다음 확인: $wait초 뒤 (정규 확인 $(TZ=Asia/Seoul date -d @$best '+%m-%d %H:%M') KST)"
           sleep $wait
